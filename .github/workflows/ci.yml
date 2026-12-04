@@ -111,11 +111,9 @@ jobs:
           NEXT_PUBLIC_BASE_PATH: /SoftEng
         run: npm run build
 
-      # Belt and braces: keeps anything from treating _next/ as a Jekyll dir.
-      - name: Disable Jekyll processing
-        run: touch out/.nojekyll
-
-      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
+      # v4 pins its nested upload-artifact by SHA. It also drops dotfiles, so
+      # no .nojekyll: an Actions-based Pages deploy does not run Jekyll anyway.
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
         with:
           path: out
 
