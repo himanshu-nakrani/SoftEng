@@ -3,8 +3,8 @@
  *
  * The site is a static export (HTML + content-hashed /_next/static assets), so
  * there is no server to talk to and nothing to revalidate against. That makes
- * the offline story simple: cache what the learner actually visits, and let
- * hashed assets live forever.
+ * the offline story simple: cache what the learner actually visits, and fall
+ * back to it only when the network is unreachable.
  *
  * WHY RUNTIME CACHING AND NOT A PRECACHE MANIFEST: enumerating all 22 lessons'
  * HTML + RSC payloads + chunk graph at SW-authoring time would need a build
@@ -16,18 +16,34 @@
  * BASE PATH: on GitHub Pages the site lives under /SoftEng/. Nothing here
  * hardcodes that — every path is derived from `self.registration.scope`, which
  * is the directory the worker script was served from.
+ *
+ * SHARED ORIGIN: every project site of a github.io account shares one origin,
+ * and Cache Storage is per origin, so any sibling site's script can read and
+ * write these caches. Cache names carry the base path so this worker only
+ * creates and deletes its own, and every request goes to the network first —
+ * a cached entry is only ever an offline fallback, never served while online.
  */
 
-const VERSION = "v1";
+/** e.g. "https://user.github.io/SoftEng/" — the scope, never a literal. */
+const SCOPE = new URL(self.registration.scope);
+/** e.g. "/SoftEng/" or "/". Always has a trailing slash. */
+const BASE = SCOPE.pathname;
+
+const VERSION = "v2";
+/** e.g. "syslab:/SoftEng/:" — every cache this worker owns starts with it. */
+const CACHE_PREFIX = `syslab:${BASE}:`;
 
 /** Precached shell. Tiny, never trimmed. */
-const CORE_CACHE = `syslab-core-${VERSION}`;
-/** Content-hashed /_next/static assets. Immutable ⇒ cache-first. */
-const ASSET_CACHE = `syslab-assets-${VERSION}`;
-/** Documents, RSC payloads, icons, OG images. Mutable ⇒ revalidated. */
-const RUNTIME_CACHE = `syslab-runtime-${VERSION}`;
+const CORE_CACHE = `${CACHE_PREFIX}core-${VERSION}`;
+/** Content-hashed /_next/static assets. Large cap: one deploy is ~120 files. */
+const ASSET_CACHE = `${CACHE_PREFIX}assets-${VERSION}`;
+/** Documents, RSC payloads, icons, OG images. */
+const RUNTIME_CACHE = `${CACHE_PREFIX}runtime-${VERSION}`;
 
 const CURRENT_CACHES = [CORE_CACHE, ASSET_CACHE, RUNTIME_CACHE];
+
+/** Unscoped names used before v2; deleted on activate, never read. */
+const LEGACY_CACHES = ["syslab-core-v1", "syslab-assets-v1", "syslab-runtime-v1"];
 
 /**
  * Entry caps. Over the cap the oldest entries are dropped — the Cache Storage
@@ -41,11 +57,6 @@ const CURRENT_CACHES = [CORE_CACHE, ASSET_CACHE, RUNTIME_CACHE];
  */
 const ASSET_MAX = 220;
 const RUNTIME_MAX = 120;
-
-/** e.g. "https://user.github.io/SoftEng/" — the scope, never a literal. */
-const SCOPE = new URL(self.registration.scope);
-/** e.g. "/SoftEng/" or "/". Always has a trailing slash. */
-const BASE = SCOPE.pathname;
 
 const PRECACHE = [
   BASE, // the site root document — the one page always worth having
@@ -73,7 +84,11 @@ self.addEventListener("activate", (event) => {
       const names = await caches.keys();
       await Promise.all(
         names
-          .filter((n) => n.startsWith("syslab-") && !CURRENT_CACHES.includes(n))
+          .filter(
+            (n) =>
+              LEGACY_CACHES.includes(n) ||
+              (n.startsWith(CACHE_PREFIX) && !CURRENT_CACHES.includes(n)),
+          )
           .map((n) => caches.delete(n)),
       );
       await self.clients.claim();
@@ -94,11 +109,9 @@ self.addEventListener("fetch", (event) => {
   if (!url.pathname.startsWith(BASE)) return;
 
   if (url.pathname.startsWith(`${BASE}_next/static/`)) {
-    event.respondWith(cacheFirst(event));
-  } else if (request.mode === "navigate") {
-    event.respondWith(networkFirst(event));
+    event.respondWith(networkFirst(event, ASSET_CACHE, ASSET_MAX));
   } else {
-    event.respondWith(staleWhileRevalidate(event));
+    event.respondWith(networkFirst(event, RUNTIME_CACHE, RUNTIME_MAX));
   }
 });
 
@@ -106,67 +119,27 @@ self.addEventListener("fetch", (event) => {
    Strategies
    ---------------------------------------------------------------------- */
 
-/** Hashed and immutable: if we have it, it is correct. */
-async function cacheFirst(event) {
-  const cache = await caches.open(ASSET_CACHE);
-  const hit = await cache.match(event.request);
-  if (hit) return hit;
-
-  const response = await fetch(event.request);
-  if (isCacheable(response)) {
-    const copy = response.clone();
-    event.waitUntil(store(cache, event.request, copy, ASSET_CACHE, ASSET_MAX));
-  }
-  return response;
-}
-
-/** Documents: a deploy must win while online, a visited page must work offline. */
-async function networkFirst(event) {
+/**
+ * A deploy must win while online, a visited page must work offline. Cache
+ * Storage is shared with sibling sites on the origin, so a cache hit is never
+ * trusted while the network answers.
+ */
+async function networkFirst(event, cacheName, max) {
   try {
     const response = await fetch(event.request);
     if (isCacheable(response)) {
-      const cache = await caches.open(RUNTIME_CACHE);
+      const cache = await caches.open(cacheName);
       const copy = response.clone();
-      event.waitUntil(
-        store(cache, event.request, copy, RUNTIME_CACHE, RUNTIME_MAX),
-      );
+      event.waitUntil(store(cache, event.request, copy, cacheName, max));
     }
     return response;
   } catch (error) {
-    const hit = await fromCache(event.request);
+    const hit = await fromCache(event.request, cacheName);
     if (hit) return hit;
     // Never visited: rethrow so the browser shows its own offline page rather
     // than us faking a shell for a route whose HTML we do not have.
     throw error;
   }
-}
-
-/** Everything else: instant from cache, refreshed in the background. */
-async function staleWhileRevalidate(event) {
-  const cache = await caches.open(RUNTIME_CACHE);
-  const hit = await fromCache(event.request);
-
-  const network = fetch(event.request)
-    .then((response) => {
-      if (isCacheable(response)) {
-        const copy = response.clone();
-        return store(
-          cache,
-          event.request,
-          copy,
-          RUNTIME_CACHE,
-          RUNTIME_MAX,
-        ).then(() => response);
-      }
-      return response;
-    })
-    .catch(() => undefined);
-
-  if (hit) {
-    event.waitUntil(network);
-    return hit;
-  }
-  return (await network) ?? Response.error();
 }
 
 /* -------------------------------------------------------------------------
@@ -179,11 +152,11 @@ async function staleWhileRevalidate(event) {
  * Order matters and `caches.match()` gets it wrong: that helper walks caches in
  * creation order, so the install-time shell in CORE — which is only rewritten
  * when sw.js itself changes — would shadow the copy runtime caching refreshed
- * on the last online visit. Checking RUNTIME first means CORE only ever answers
- * for URLs no visit has since replaced.
+ * on the last online visit. Checking the strategy's own cache first means CORE
+ * only ever answers for URLs no visit has since replaced.
  */
-async function fromCache(request) {
-  for (const name of [RUNTIME_CACHE, CORE_CACHE]) {
+async function fromCache(request, cacheName) {
+  for (const name of [cacheName, CORE_CACHE]) {
     const cache = await caches.open(name);
     const hit = await cache.match(request, { ignoreSearch: true });
     if (hit) return hit;
