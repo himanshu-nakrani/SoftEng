@@ -19,9 +19,9 @@ jobs:
     name: Check, build & smoke test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -57,7 +57,7 @@ jobs:
 
       - name: Upload static export
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: static-export
           path: out
@@ -66,7 +66,7 @@ jobs:
       # Traces/screenshots from failed specs (playwright.config.ts outputDir).
       - name: Upload Playwright artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: playwright-artifacts
           path: e2e/.artifacts
@@ -90,16 +90,16 @@ jobs:
       group: pages
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
 
       - run: npm ci
 
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
 
       # A project site lives under /<repo>/, so this needs its own build: the
       # artifact from the `build` job is rooted at "/" and every asset URL
@@ -111,13 +111,11 @@ jobs:
           NEXT_PUBLIC_BASE_PATH: /SoftEng
         run: npm run build
 
-      # Belt and braces: keeps anything from treating _next/ as a Jekyll dir.
-      - name: Disable Jekyll processing
-        run: touch out/.nojekyll
-
-      - uses: actions/upload-pages-artifact@v3
+      # v4 pins its nested upload-artifact by SHA. It also drops dotfiles, so
+      # no .nojekyll: an Actions-based Pages deploy does not run Jekyll anyway.
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4.0.0
         with:
           path: out
 
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
