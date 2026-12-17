@@ -25,7 +25,7 @@ import {
 } from "@/lib/curriculum";
 
 const baseUrl = (
-  process.env.BASE_URL ?? "https://himanshu-nakrani.github.io/SoftEng"
+  process.env.BASE_URL || "https://himanshu-nakrani.github.io/SoftEng"
 ).replace(/\/$/, "");
 const timeoutMs = Number(process.env.REQUEST_TIMEOUT_MS ?? 15000);
 
